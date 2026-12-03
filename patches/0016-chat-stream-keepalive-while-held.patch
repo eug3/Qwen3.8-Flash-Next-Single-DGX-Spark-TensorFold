@@ -1,0 +1,439 @@
+diff --git a/zig/build/server.zig b/zig/build/server.zig
+index 632b1e3..9f4b1cb 100644
+--- a/zig/build/server.zig
++++ b/zig/build/server.zig
+@@ -156,6 +156,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
+     testImports(b, server, b.graph.host, .debug);
+     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);
+     b.step("test-thinking-tail-host", "Finished calls before a think close, whole and streamed without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking tail:"} })).step);
++    b.step("test-keepalive-held-host", "A stream whose reply is held back keeps its client: keepalives while the tokens arrive, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"a held call's stream:"} })).step);
+     const background = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"background Responses:"} }));
+     b.step("test-responses-background-host", "Background response completion, cancellation and ownership without sockets").dependOn(&background.step);
+     const environment = b.step("test-environment-report-host", "Named environment discovery, new registry rows and startup reporting");
+diff --git a/zig/src/server/chat_generation.zig b/zig/src/server/chat_generation.zig
+index 9bcf587..878c65c 100644
+--- a/zig/src/server/chat_generation.zig
++++ b/zig/src/server/chat_generation.zig
+@@ -72,7 +72,6 @@ pub const Generation = struct {
+     streamed: reply_text.Shown = .{}, // what content streamed, kept apart from the decode buffer that grows under slices
+     streamed_reasoning: reply_text.Shown = .{},
+     streaming_done: bool = false,
+-    wrote_ns: ?i96 = null,
+     first_ns: ?i96 = null,
+     last_ns: ?i96 = null,
+     reason: ?[]const u8 = null, // the server ended the reply (a stop string, the length) before the engine said so
+@@ -154,8 +153,7 @@ pub const Generation = struct {
+                 g.cancel();
+                 return error.Cancelled;
+             };
+-            g.wrote_ns = nowNs(g.srv.io);
+-        }
++            }
+         if (g.streaming_done) return;
+         const fresh = @import("eos_phase.zig").streamed(before, g.ignore_eos, g.ends, chunk[0..landed]);
+         if (fresh.ended) g.streaming_done = true;
+@@ -217,7 +215,6 @@ pub const Generation = struct {
+             g.cancel();
+             return error.Cancelled;
+         };
+-        g.wrote_ns = nowNs(g.srv.io);
+     }
+ 
+     /// A new prompt progress count to the sink; a client that leaves cancels the reply.
+@@ -229,7 +226,6 @@ pub const Generation = struct {
+             g.cancel();
+             return error.Cancelled;
+         };
+-        g.wrote_ns = nowNs(g.srv.io);
+     }
+ 
+     /// End the request and wait for the engine; unfinished requests count as disconnects.
+@@ -303,15 +299,14 @@ pub const Generation = struct {
+                     g.srv.engine.cancel(g.id); // the engine ends the stream: its tokens and usage stay whole
+                 }
+             };
+-            if (chunk == null and @hasDecl(Gone, "beat")) {
+-                // queueing and a long prefill send nothing: a client that times out a silent stream would leave
+-                const now = nowNs(g.srv.io);
+-                const since = g.wrote_ns orelse now;
+-                if (g.wrote_ns == null) g.wrote_ns = now;
+-                if (gone.beat(now - since) catch {
++            if (@hasDecl(Gone, "beat")) {
++                // Queueing, a long prefill and a reply whose deltas the one-call policy holds back all leave the client's
++                // stream silent while the engine works: the keepalive counts from the client's last byte, so a client that
++                // times out a silent stream is kept, and one that left is found.
++                _ = gone.beat(nowNs(g.srv.io)) catch {
+                     g.cancel();
+                     return error.Cancelled;
+-                }) g.wrote_ns = now;
++                };
+             }
+             const tokens = chunk orelse continue;
+             if (g.reason == null) try g.commit(tokens);
+diff --git a/zig/src/server/keepalive_held_test.zig b/zig/src/server/keepalive_held_test.zig
+new file mode 100644
+index 0000000..b2b69b9
+--- /dev/null
++++ b/zig/src/server/keepalive_held_test.zig
+@@ -0,0 +1,233 @@
++//! A stream whose reply the server holds back keeps its client: a call under ``parallel_tool_calls: false`` is
++//! written whole at the end, and while its tokens arrive the stream sends keepalives instead of silence.
++const std = @import("std");
++const api = @import("engine_api");
++const json = @import("json");
++const clock = @import("clock.zig");
++const openai = @import("openai.zig");
++const Server = @import("server.zig").Server;
++const Conn = @import("http_conn.zig").Conn;
++const pre = @import("stream_preflight_test.zig");
++
++/// The keepalive period both tests run under.
++const period_ns: i96 = 50 * std.time.ns_per_ms;
++
++/// Bytes as tokens, one every few milliseconds from a thread, then ``stop``: a reply the engine keeps writing.
++const Trickle = struct {
++    io: std.Io,
++    tokens: []const u32,
++    every_ms: u32 = 5,
++    active: std.atomic.Value(u32) = .init(0),
++    cancelled: std.atomic.Value(u64) = .init(0),
++
++    fn engine(e: *@This()) api.Engine {
++        return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
++    }
++
++    fn self(ctx: *anyopaque) *Trickle {
++        return @ptrCast(@alignCast(ctx));
++    }
++
++    fn info(_: *anyopaque) api.Info {
++        return .{ .context_window = 4096 };
++    }
++
++    fn cancel(ctx: *anyopaque, id: api.Id) void {
++        self(ctx).cancelled.store(id, .release);
++    }
++
++    fn status(ctx: *anyopaque, out: *api.Status, _: []u32) void {
++        out.* = .{ .running = self(ctx).active.load(.acquire) };
++    }
++
++    fn memory(_: *anyopaque, _: bool) ?api.Memory {
++        return null;
++    }
++
++    fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
++        const e = self(ctx);
++        _ = e.active.fetchAdd(1, .acq_rel);
++        const t = std.Thread.spawn(.{}, run, .{ e, id, sink }) catch {
++            _ = e.active.fetchSub(1, .acq_rel);
++            return error.Busy;
++        };
++        t.detach();
++    }
++
++    fn run(e: *Trickle, id: api.Id, sink: api.Sink) void {
++        defer _ = e.active.fetchSub(1, .acq_rel);
++        sink.event(sink.ctx, id, &.{ .prefilled = 0 });
++        for (e.tokens, 0..) |_, i| {
++            if (e.cancelled.load(.acquire) == id) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .cancelled } });
++            sink.event(sink.ctx, id, &.{ .tokens = e.tokens[i..][0..1] });
++            std.Io.sleep(e.io, .fromMilliseconds(e.every_ms), .awake) catch {};
++        }
++        sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
++    }
++
++    /// The engine thread has ended, so nothing of this test's stack is in use any more.
++    fn waitIdle(e: *@This()) void {
++        var waited: u32 = 0;
++        while (e.active.load(.acquire) > 0 and waited < 2000) : (waited += 1) std.Io.sleep(e.io, .fromMilliseconds(5), .awake) catch {};
++    }
++};
++
++/// What the route's output wrote, in order with its time: ``o`` opened, ``k`` a keepalive, ``c`` a content delta,
++/// ``t`` a call began, ``d`` [DONE].
++const Seen = struct {
++    opened: bool = false,
++    status: ?u16 = null,
++    /// The keepalive that finds the client left.
++    gone_after: usize = std.math.maxInt(usize),
++    keepalives: usize = 0,
++    calls: usize = 0,
++    order: std.ArrayList(u8) = .empty,
++    at: std.ArrayList(i96) = .empty,
++    arguments: std.ArrayList(u8) = .empty,
++    finish: [16]u8 = undefined,
++    finish_len: usize = 0,
++
++    fn deinit(g: *Seen) void {
++        g.order.deinit(std.testing.allocator);
++        g.at.deinit(std.testing.allocator);
++        g.arguments.deinit(std.testing.allocator);
++    }
++
++    fn note(g: *Seen, kind: u8) error{Closed}!void {
++        g.order.append(std.testing.allocator, kind) catch return error.Closed;
++        g.at.append(std.testing.allocator, clock.nowNs(std.testing.io)) catch return error.Closed;
++    }
++
++    /// When the first entry of ``kind`` was written; null when there is none.
++    fn first(g: *const Seen, kind: u8) ?i96 {
++        const i = std.mem.indexOfScalar(u8, g.order.items, kind) orelse return null;
++        return g.at.items[i];
++    }
++
++    /// When the last entry of ``kind`` was written; null when there is none.
++    fn last(g: *const Seen, kind: u8) ?i96 {
++        const i = std.mem.lastIndexOfScalar(u8, g.order.items, kind) orelse return null;
++        return g.at.items[i];
++    }
++
++    fn reason(g: *const Seen) []const u8 {
++        return g.finish[0..g.finish_len];
++    }
++
++    fn out(g: *Seen) openai.Out {
++        return .{ .ctx = g, .vt = &.{ .open = open, .event = event, .reply = reply, .keepalive = keepalive } };
++    }
++
++    fn open(ctx: *anyopaque, _: usize) error{Closed}!void {
++        const g: *Seen = @ptrCast(@alignCast(ctx));
++        g.opened = true;
++        try g.note('o');
++    }
++
++    fn keepalive(ctx: *anyopaque) error{Closed}!void {
++        const g: *Seen = @ptrCast(@alignCast(ctx));
++        g.keepalives += 1;
++        if (g.keepalives > g.gone_after) return error.Closed;
++        try g.note('k');
++    }
++
++    fn event(ctx: *anyopaque, payload: ?json.Value) error{Closed}!void {
++        const g: *Seen = @ptrCast(@alignCast(ctx));
++        const p = payload orelse return g.note('d');
++        if (p.get("choices")) |choices| {
++            if (choices != .array) return;
++            for (choices.array) |choice| {
++                if (choice.strField("finish_reason")) |f| {
++                    g.finish_len = @min(f.len, g.finish.len);
++                    @memcpy(g.finish[0..g.finish_len], f[0..g.finish_len]);
++                }
++                const delta = choice.get("delta") orelse continue;
++                if (delta.get("content")) |c| if (c == .string and c.string.len > 0) try g.note('c');
++                if (delta.get("tool_calls")) |t| if (t == .array) for (t.array) |call| {
++                    if (call.get("id") != null) {
++                        g.calls += 1;
++                        try g.note('t');
++                    }
++                    if (call.get("function")) |f| if (f.strField("arguments")) |s| g.arguments.appendSlice(std.testing.allocator, s) catch return error.Closed;
++                };
++            }
++        }
++    }
++
++    fn reply(ctx: *anyopaque, status: u16, _: json.Value) void {
++        const g: *Seen = @ptrCast(@alignCast(ctx));
++        g.status = status;
++    }
++};
++
++const head = "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]," ++
++    "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\"," ++
++    "\"properties\":{\"q\":{\"type\":\"string\"}}}}}],\"parallel_tool_calls\":false,\"max_tokens\":2000,\"stream\":true}";
++
++/// One argument's 160 bytes: a call that takes more than a few keepalive periods to arrive.
++const value = blk: {
++    var buf: [160]u8 = undefined;
++    @memset(&buf, 'a');
++    break :blk buf;
++};
++/// The call in Qwen's own form, which the streamer follows as it is written, so it hands the policy deltas all through it.
++const held_reply = "<tool_call>\n<function=lookup>\n<parameter=q>\n" ++ value ++ "\n</parameter>\n</function>\n</tool_call>";
++
++/// One held call, its bytes arriving every 5 ms under a 50 ms keepalive period: what the route's output wrote.
++fn heldCall(a: std.mem.Allocator, backend: *Trickle, seen: *Seen) !void {
++    const tokens = try pre.TestText.encode(undefined, a, held_reply[0..], false);
++    backend.* = .{ .io = std.testing.io, .tokens = tokens };
++    var text: pre.TestText = .{};
++    var srv = try Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
++        .served_name = "test-model",
++        .model_ids = &.{"test-model"},
++        .enable_thinking = false,
++        .use_drafts = false,
++        .sse_keepalive_s = 0.05,
++    }, null);
++    defer srv.deinit();
++    const raw = (try json.parse(a, head)).ok;
++    var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
++    openai.run(srv, a, seen.out(), .{ .conn = &conn }, true, raw);
++    backend.waitIdle();
++}
++
++test "a held call's stream: keepalives while its tokens arrive, and the call arrives whole" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    var backend: Trickle = undefined;
++    var seen: Seen = .{};
++    defer seen.deinit();
++    try heldCall(arena.allocator(), &backend, &seen);
++
++    try std.testing.expect(seen.opened and seen.status == null);
++    const opened = seen.first('o').?;
++    const first_keepalive = seen.first('k') orelse return error.NoKeepalive;
++    const last_keepalive = seen.last('k') orelse return error.NoKeepalive;
++    const first_call = seen.first('t') orelse return error.NoCall;
++    // the silence is kept alive before the held call is written, and all through it, whatever deltas the streamer
++    // hands the policy meanwhile: a keepalive at least every third period over the call, the last one just before it
++    try std.testing.expect(first_keepalive < first_call);
++    try std.testing.expect(@as(i128, seen.keepalives) * 3 * period_ns >= first_call - opened);
++    try std.testing.expect(last_keepalive + 3 * period_ns >= first_call);
++    try std.testing.expectEqual(@as(usize, 1), seen.calls);
++    try std.testing.expect(std.mem.indexOf(u8, seen.arguments.items, value[0..]) != null);
++    try std.testing.expectEqualStrings("tool_calls", seen.reason());
++    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, seen.order.items, "c")); // a call's markup is not prose
++    try std.testing.expectEqual(@as(u8, 'd'), seen.order.items[seen.order.items.len - 1]);
++    try std.testing.expectEqual(@as(u64, 0), backend.cancelled.load(.acquire));
++}
++
++test "a held call's stream: it ends when its keepalives find the client gone" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    var backend: Trickle = undefined;
++    // past the beats a stream silent only at its head could count: one kept alive through the call reaches this many
++    var seen: Seen = .{ .gone_after = 12 };
++    defer seen.deinit();
++    try heldCall(arena.allocator(), &backend, &seen);
++
++    try std.testing.expectEqual(@as(usize, 13), seen.keepalives);
++    try std.testing.expectEqual(@as(usize, 0), seen.calls); // the reply was cut before its call was written
++    try std.testing.expect(backend.cancelled.load(.acquire) != 0); // and the engine was told to stop
++}
+diff --git a/zig/src/server/openai.zig b/zig/src/server/openai.zig
+index c9b1e00..593ac23 100644
+--- a/zig/src/server/openai.zig
++++ b/zig/src/server/openai.zig
+@@ -512,8 +512,11 @@ pub const Run = struct {
+         var sink_state: StreamSink = .{ .run = r, .tools = tools, .prompt_len = prepared.prompt_len };
+         handed = true;
+         const sink: chat.Sink = .{ .ctx = &sink_state, .call = StreamSink.call, .begin = StreamSink.begin, .progress = StreamSink.progress, .tokens = if (r.plan.token_stream) token_stream.sinkTokens(StreamSink) else null };
++        var tally: @import("stream_live.zig").Tally = .{ .io = r.srv.io, .inner = r.out };
++        r.out = tally.out();
+         var live = gone;
+         live.out = r.out;
++        live.wrote = &tally.wrote_ns;
+         live.opened = &sink_state.opened;
+         live.every_ns = @intFromFloat(r.srv.config.sse_keepalive_s * std.time.ns_per_s);
+         var reply = (if (r.turn) |t| cortheon.loop.stream(t, r.srv, &cx, &r.plan.input, prepared, sink, live) else chat.generate(r.srv, &cx, prepared, sink, live)) catch |e| {
+diff --git a/zig/src/server/root.zig b/zig/src/server/root.zig
+index 3089f2e..ba675ae 100644
+--- a/zig/src/server/root.zig
++++ b/zig/src/server/root.zig
+@@ -51,6 +51,7 @@ test {
+     _ = @import("unread_test.zig");
+     _ = @import("drain_test.zig");
+     _ = @import("keepalive_test.zig");
++    _ = @import("keepalive_held_test.zig");
+     _ = @import("request_deadline_test.zig");
+     _ = @import("request_deadline_http_test.zig");
+     _ = @import("gpu_turn.zig");
+diff --git a/zig/src/server/stream_live.zig b/zig/src/server/stream_live.zig
+index a6b92c8..067a8dd 100644
+--- a/zig/src/server/stream_live.zig
++++ b/zig/src/server/stream_live.zig
+@@ -1,27 +1,91 @@
+ //! Keep a silent streaming response alive while the ordinary request cancellation path remains active.
++const std = @import("std");
+ const Conn = @import("http_conn.zig").Conn;
++const json = @import("json");
++const clock = @import("clock.zig");
+ const Out = @import("openai.zig").Out;
+ /// The HTTP fixture observes an attempted due beat, including one correctly suppressed before the head.
+ pub const Testing = if (@import("builtin").is_test) struct {
+     pub threadlocal var after_due_beat: ?struct { ctx: *anyopaque, call: *const fn (*anyopaque, ?bool, bool) void } = null;
+ } else struct {};
+ 
++/// An output that notes when it last wrote to the client. The keepalive counts a stream's silence from there: a delta
++/// the one-call policy holds back, or one a policy drops, never reaches this, so a reply the engine keeps writing
++/// still reads as the silence it is to the client.
++pub const Tally = struct {
++    io: std.Io,
++    inner: Out,
++    wrote_ns: ?i96 = null,
++
++    /// The inner output's own table: a progress event is forwarded as the route's own only where the route has one.
++    pub fn out(t: *Tally) Out {
++        const plain: *const Out.VTable = &.{ .open = open, .event = event, .reply = reply, .keepalive = keepalive };
++        const with_progress: *const Out.VTable = &.{ .open = open, .event = event, .reply = reply, .keepalive = keepalive, .progress = progress };
++        return .{ .ctx = t, .vt = if (t.inner.vt.progress != null) with_progress else plain };
++    }
++
++    fn self(ctx: *anyopaque) *Tally {
++        return @ptrCast(@alignCast(ctx));
++    }
++
++    fn mark(t: *Tally) void {
++        t.wrote_ns = clock.nowNs(t.io);
++    }
++
++    fn open(ctx: *anyopaque, prompt_len: usize) error{Closed}!void {
++        const t = self(ctx);
++        try t.inner.vt.open(t.inner.ctx, prompt_len);
++        t.mark();
++    }
++
++    fn event(ctx: *anyopaque, payload: ?json.Value) error{Closed}!void {
++        const t = self(ctx);
++        try t.inner.vt.event(t.inner.ctx, payload);
++        t.mark();
++    }
++
++    fn reply(ctx: *anyopaque, status: u16, payload: json.Value) void {
++        const t = self(ctx);
++        t.inner.vt.reply(t.inner.ctx, status, payload);
++        t.mark();
++    }
++
++    fn keepalive(ctx: *anyopaque) error{Closed}!void {
++        const t = self(ctx);
++        const send = t.inner.vt.keepalive orelse return;
++        try send(t.inner.ctx);
++        t.mark();
++    }
++
++    fn progress(ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void {
++        const t = self(ctx);
++        try t.inner.vt.progress.?(t.inner.ctx, p);
++        t.mark();
++    }
++};
++
+ pub const Gone = struct {
+     conn: *Conn,
+-    /// The stream a keepalive goes to once it has been silent `every_ns` (0: never)
++    /// The stream a keepalive goes to once nothing has reached the client for `every_ns` (0: never)
+     out: ?Out = null,
+     every_ns: i96 = 0,
+     /// When supplied, no keepalive bytes are sent until the response open has completed.
+     opened: ?*const bool = null,
++    /// The time the output last wrote, as `Tally` keeps it; the silence is counted from there.
++    wrote: ?*?i96 = null,
+     pub fn check(g: Gone) bool {
+         return g.conn.peerGone();
+     }
+ 
+-    /// A keepalive if the stream has been silent long enough; a failed write means the client left.
+-    pub fn beat(g: Gone, silent_ns: i96) error{Closed}!bool {
++    /// A keepalive if nothing has reached the client for `every_ns` as of `now`; a failed write means the client left.
++    pub fn beat(g: Gone, now: i96) error{Closed}!bool {
+         const o = g.out orelse return false;
+         const send = o.vt.keepalive orelse return false;
+-        if (g.every_ns <= 0 or silent_ns < g.every_ns) return false;
++        if (g.every_ns <= 0) return false;
++        const wrote = g.wrote orelse return false;
++        const since = wrote.* orelse now;
++        if (wrote.* == null) wrote.* = now;
++        if (now - since < g.every_ns) return false;
+         var sent = false;
+         defer if (@import("builtin").is_test) {
+             if (Testing.after_due_beat) |observer| observer.call(observer.ctx, if (g.opened) |p| p.* else null, sent);
