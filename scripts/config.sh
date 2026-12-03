@@ -83,17 +83,19 @@ PYPDFIUM2_AARCH64_SHA256=f1b696e6901e16f114a2ec6332e5e3f8f5033a901614ead28499ab1
 # a server would otherwise find it and take video parts. Decoders only: --disable-network, --disable-programs, H.264, HEVC, VP8, VP9, MPEG-4, MP4/MOV and WebM.
 FFMPEG_VERSION=9.0.2
 FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
-# libtfgrammar.so (structured output, tool_choice "required" and named functions) comes prebuilt from TensorFold's own release archive, checked against its SHA-256;
-# the archive ships it with xgrammar's Apache-2.0 notices. TF_RELEASE is the release that matches TF_REF.
-TF_RELEASE_VERSION=1.3.8
-TF_RELEASE_AARCH64_SHA256=908d5444d2ab025c20723cade2d9efc9bdc0ce655909966a4ac2ad2be8cb0f9e
+# libtfgrammar.so (structured output, tool_choice "required" and named functions) is built in the image: TensorFold's shim over the xgrammar release
+# TensorFold pins (zig/build/grammar.zig), at XGRAMMAR_COMMIT, so patches/ reach the shim (0017: the grammar compile limit).
+# The checkout goes through gh-proxy, as TF_REPO does on these Sparks: github.com is slow or unreachable from them.
+XGRAMMAR_REPO="${XGRAMMAR_REPO:-https://gh-proxy.com/https://github.com/mlc-ai/xgrammar.git}"
+XGRAMMAR_TAG=v0.2.8
+XGRAMMAR_COMMIT=97787376faee5ed8466cfad57c99855e4ce2f6aa
 TF_TAG="v1.3.8-${TF_REF:0:7}"
 IMAGE="${IMAGE:-tensorfold-qwen38:${TF_TAG}}"
 image_hash() {
   ( cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
     cat patches/*.patch 2>/dev/null
     sed -n "/<<'DOCKERFILE'/,/^DOCKERFILE\$/p" scripts/prepare.sh
-    echo "$TF_REPO $TF_REF zig-$ZIG_VERSION $ZIG_SHA256 $BASE_IMAGE jpeg-$LIBJPEG_TURBO_VERSION-$LIBJPEG_TURBO_SHA256 webp-$LIBWEBP_VERSION-$LIBWEBP_SHA256 pdfium-$PYPDFIUM2_VERSION-$PYPDFIUM2_AARCH64_SHA256 ffmpeg-$FFMPEG_VERSION-$FFMPEG_SHA256 grammar-$TF_RELEASE_VERSION-$TF_RELEASE_AARCH64_SHA256"
+    echo "$TF_REPO $TF_REF zig-$ZIG_VERSION $ZIG_SHA256 $BASE_IMAGE jpeg-$LIBJPEG_TURBO_VERSION-$LIBJPEG_TURBO_SHA256 webp-$LIBWEBP_VERSION-$LIBWEBP_SHA256 pdfium-$PYPDFIUM2_VERSION-$PYPDFIUM2_AARCH64_SHA256 ffmpeg-$FFMPEG_VERSION-$FFMPEG_SHA256 grammar-$XGRAMMAR_TAG-$XGRAMMAR_COMMIT"
   ) | sha256sum | cut -c1-12
 }
 GHCR_IMAGE="${GHCR_IMAGE:-ghcr.io/miaai-lab/qwen3.8-flash-next-single-dgx-spark-tensorfold}"
@@ -245,6 +247,10 @@ MAX_VIDEOS="${MAX_VIDEOS:-4}"                                          # videos 
 export TENSORFOLD_IMAGE_TOKENS="${TENSORFOLD_IMAGE_TOKENS:-16384}"
 export TENSORFOLD_VIDEO_TOKENS="${TENSORFOLD_VIDEO_TOKENS:-16384}"     # a request's video row budget (--vision-video-tokens, VIDEO=1)
 export TENSORFOLD_VISION_WORKSPACE_MIB="${TENSORFOLD_VISION_WORKSPACE_MIB:-2048}"
+# The longest a request waits for its JSON schema's grammar to compile (patch 0017; TensorFold's own limit is 2000 ms, and the release
+# archive's library keeps it). A structured tool call's schema takes 2 to 5 s to compile on a busy Spark, and past the limit the request is a
+# 400 ("grammar compilation exceeds the ... ms time limit"): GSDJ Sense's forced calls met it 5 times in an hour on 2026-12-03.
+export TENSORFOLD_GRAMMAR_COMPILE_MS="${TENSORFOLD_GRAMMAR_COMPILE_MS:-30000}"
 # The engine keeps this much MemAvailable free when it sizes the KV pool. prepare.sh and start.sh refuse a Spark
 # that has less than this free.
 # 9 GiB since v1.1.4's patch 0014 (five full 262,144-token windows need 23.9 GiB; a 10 GiB reserve with the 2 GiB vision workspace left 23.8).

@@ -39,7 +39,7 @@ is unchanged.
 ## Performance
 
 > **The sparkDash tables below are the v1.1.4 build's** (TensorFold v1.1.4 with its patches `0001` to `0017`, 2026-10-27). The recipe now builds
-> TensorFold v1.3.8 with patches `0002` to `0016` ([What the patches are](#what-the-patches-are); the A/B below ran on v1.2.7 with `0001` to `0004`); sparkDash has not been
+> TensorFold v1.3.8 with patches `0002` to `0017` ([What the patches are](#what-the-patches-are); the A/B below ran on v1.2.7 with `0001` to `0004`); sparkDash has not been
 > re-run on it. What has been
 > measured is an A/B of the two builds with `tools/bench_streams.py` on the same Spark (2026-11-12, defaults, greedy, 256 tokens, median of 3,
 > every stream the same prompt; v1.2.7 here with its default 1,536-row passes):
@@ -361,7 +361,7 @@ the docker command and changes nothing.
 1. Preflight: Docker, disk.
 2. The image `tensorfold-qwen38:v1.3.8-fb00ac3`: TensorFold v1.3.8 (`TF_REF`) with every `patches/*.patch` applied, Zig 0.17.0, libjpeg-turbo and libwebp's decoder
    (built from checksummed sources), FFmpeg 9.0.2 and `libtfvideo.so` (`zig build video`, off the paths the server probes) and
-   the wheel's `libpdfium.so`, on `nvcr.io/nvidia/pytorch:26.07-py3`; the build runs `fatbins native video`. `libtfgrammar.so` is copied out of TensorFold's v1.3.8 release archive
+   the wheel's `libpdfium.so`, on `nvcr.io/nvidia/pytorch:26.07-py3`; the build runs `fatbins native video grammar`. `libtfgrammar.so` is built in the image from TensorFold's own shim over the xgrammar release it pins (v0.2.8, checked against its commit in `scripts/config.sh`; the checkout goes through gh-proxy), so `patches/` reach the shim, where the release archive's copy was taken
    (SHA-256 pinned in `config.sh`, the same as the release's own `.sha256`). It tries a matching prebuilt image from GitHub
    Container Registry first (`PULL=0` builds locally). No image of the v1.3.8 patch set is published yet, so the first run builds it; the v1.1.4 image
    (`v1.1.4-eab8582-4baf16137ecd`) stays in the registry.
@@ -542,8 +542,7 @@ the model was still thinking.
   `eos_token_id`; the report saw `<|im_start|>` 248045 stop a reply too). If the model writes one while it is still thinking, for example when it quotes it in its analysis, the reply stops right there
   with `finish_reason: "stop"`, empty `content` and a cut `reasoning_content` ([#76](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/issues/76)).
   A client can treat a `stop` with empty `content` as a failed turn and retry with `enable_thinking: false`.
-- **`tool_choice: "required"`, a named function and structured output** are enforced by the engine's grammar library, `libtfgrammar.so` (xgrammar), which the image takes
-  prebuilt from TensorFold's v1.3.8 release archive. With thinking off, `required` still gives the model no room to reason before the call: the grammar forces a call from the
+- **`tool_choice: "required"`, a named function and structured output** are enforced by `libtfgrammar.so` (xgrammar), which the image builds from TensorFold's own shim over the xgrammar release it pins (v0.2.8), not from the release archive's prebuilt copy. Patch `0017` makes the compile limit `TENSORFOLD_GRAMMAR_COMPILE_MS` (30 s here; TensorFold's own is 2 s): a structured tool call's schema takes longer than 2 s to compile on a busy Spark, and past the limit the request is a 400. With thinking off, `required` still gives the model no room to reason before the call: the grammar forces a call from the
   first token, and the function is then picked from that start. With many tools the pick can be less relevant than under `auto`. Keep thinking on, use `auto` with an
   instruction to call a tool, or name the function in `tool_choice`.
 
@@ -588,6 +587,7 @@ Drafted replies are still checked: a drafted reply matches `"draft": false`.
 | `0014` | strided MXFP8 prompt tiles (direct into `y`'s slot, zero `sharedScatter`) and grouped MXFP8 `qmmf` decode launches for shared-expert gate+up below `fuse_split_n` |
 | `0015` | BF16 scale-folded NVFP4 prompt expert K32 tiles (`TF_FLASHNEXT_PROMPT_EXPERT_FAST=1`, prompt passes only), Blackwell programmatic dependent launch (`TF_FLASHNEXT_PDL=1`) on Flash Next `qmmf` decode lanes, and strict `environment.zig` registration for patches `0006`–`0015` |
 | `0016` | the SSE keepalive (`--sse-keepalive`, 15 s) goes out whenever nothing has reached the client for the period, counted from the stream's last write. TensorFold (v1.2.7 to v1.3.8 alike) counts it from the generation loop's last hand-off to the output and asks only between token chunks, so a reply the one-call policy held back (`parallel_tool_calls: false`: every delta of the call goes streamer to policy and none to the client) read as written and the stream stayed silent for the whole call; a client with an idle timeout left, and the engine decoded on to the call's end. Same replies. A client that leaves during a held reply is now found within the period. Unit test: `zig build test-keepalive-held-host` |
+| `0017` | `TENSORFOLD_GRAMMAR_COMPILE_MS` sets the longest a request waits for its grammar to compile (TensorFold's own limit is a fixed 2000 ms since v1.2.10, and the release archive's `libtfgrammar.so` keeps it, so the image now builds the library from TensorFold's shim). Unset keeps 2000; the recipe sets 30000. A JSON schema with wide enums takes 2 to 5 s to compile on a busy Spark, and a GSDJ Sense forced tool call met the 2 s limit with HTTP 400 five times in an hour |
 
 The v1.1.4 build carried seventeen patches. TensorFold has had most of the rest itself since v1.2.7, and the recipe sets its switches for them in `scripts/config.sh`:
 
@@ -660,7 +660,7 @@ covers this repository's scripts only.
   TensorFold's own Flash Next CUDA engine (code by Ash Hart and the TensorFold contributors, under TensorFold's licenses). The list, with where each
   idea comes from, is in [`CREDITS.md`](CREDITS.md): the image budget (0002; the retired 0001 loaded the quantized vision tower, upstream since v1.3.3), fp8 KV (0003; the format adapted from MiaAI-Lab's GLM recipe patch 0038)
   and the MXFP8 prompt tile (0004).
-- **Patch 0016 (keepalives while a reply is held back):** by [eug3](https://github.com/eug3).
+- **Patch 0016 (keepalives while a reply is held back):** by [eug3](https://github.com/eug3). Patch 0017 (the grammar compile limit as a setting): by [eug3](https://github.com/eug3).
 - **Patch 0005 (video parts):** by [chai-md](https://github.com/chai-md) in
   [#90](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/pull/90), re-based onto TensorFold v1.2.7 (now carried on v1.3.8) by MiaAI-Lab and
   MIT License like the rest of `patches/`.
@@ -693,7 +693,7 @@ covers this repository's scripts only.
   ([#84](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark/pull/84)); that draft-language image is not built anymore.
 - **RoCE all-gather:** the one-shot all-gather in the engine implements the RoCEnante protocol of [b12x](https://github.com/local-inference-lab/b12x) by
   local-inference-lab; this recipe leaves it off.
-- **Grammar runtime:** [xgrammar](https://github.com/mlc-ai/xgrammar) by the MLC-AI team (Apache-2.0), shipped as `libtfgrammar.so` in TensorFold's release archive.
+- **Grammar runtime:** [xgrammar](https://github.com/mlc-ai/xgrammar) by the MLC-AI team (Apache-2.0), compiled into `libtfgrammar.so` in the image from the release TensorFold pins (v0.2.8).
 - **[Zig](https://ziglang.org)** by the Zig Software Foundation and the Zig contributors; the image is based on NVIDIA's
   [PyTorch container](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch).
 - **Benchmarks:** the performance numbers were measured with [sparkDash](https://github.com/MiaAI-Lab/sparkDash) by MiaAI-Lab.

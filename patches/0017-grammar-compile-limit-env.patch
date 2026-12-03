@@ -1,0 +1,62 @@
+diff --git a/zig/src/grammar/tf_budget.cc b/zig/src/grammar/tf_budget.cc
+index 107a88f..569a8df 100644
+--- a/zig/src/grammar/tf_budget.cc
++++ b/zig/src/grammar/tf_budget.cc
+@@ -435,7 +435,7 @@ std::shared_ptr<Tables> Cache::Get(const xgrammar::CompiledGrammar& g, Origin or
+     Ready(*t, cancel.get());
+     t->cancel = nullptr;
+     return ReadyResult{t, owner};
+-  }, fixed ? tfc::fixed_grammar_time_limit_ms : tfc::time_limit_ms, cancel,
++  }, fixed ? tfc::fixed_grammar_time_limit_ms : tfc::TimeLimitMs(), cancel,
+      fixed ? tfc::WaitLimit::fixed_grammar : tfc::WaitLimit::client);
+   std::lock_guard<std::mutex> lock(mutex_);
+   if (fixed) {
+diff --git a/zig/src/grammar/tf_compile.h b/zig/src/grammar/tf_compile.h
+index 22aa990..b2fc2e1 100644
+--- a/zig/src/grammar/tf_compile.h
++++ b/zig/src/grammar/tf_compile.h
+@@ -5,6 +5,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstddef>
++#include <cstdlib>
+ #include <exception>
+ #include <functional>
+ #include <list>
+@@ -29,8 +30,23 @@ constexpr size_t stack_bytes = 8 << 20;  // the server's request threads' stack,
+ enum class WaitLimit { client, fixed_grammar };
+ constexpr int fixed_grammar_time_limit_ms = 30000;
+ 
++// A client's wait, which TENSORFOLD_GRAMMAR_COMPILE_MS raises to at most the fixed grammar's own: a JSON schema with
++// wide enums takes seconds to compile on a busy host, and a compile past the wait is the request's 400. Unset, blank,
++// malformed or not positive keeps time_limit_ms. Read once, at the first compile.
++inline int TimeLimitMs() {
++    static const int ms = [] {
++        const char* raw = std::getenv("TENSORFOLD_GRAMMAR_COMPILE_MS");
++        if (raw == nullptr) return time_limit_ms;
++        char* end = nullptr;
++        const long value = std::strtol(raw, &end, 10);
++        if (end == raw || value <= 0) return time_limit_ms;
++        return static_cast<int>(std::min(value, static_cast<long>(fixed_grammar_time_limit_ms)));
++    }();
++    return ms;
++}
++
+ inline int TimeBudget(int milliseconds, WaitLimit limit = WaitLimit::client) {
+-    const int ceiling = limit == WaitLimit::fixed_grammar ? fixed_grammar_time_limit_ms : time_limit_ms;
++    const int ceiling = limit == WaitLimit::fixed_grammar ? fixed_grammar_time_limit_ms : TimeLimitMs();
+     return std::clamp(milliseconds, 1, ceiling);
+ }
+ 
+@@ -53,8 +69,9 @@ public:
+     using Work = std::function<Result(const std::string&)>;
+ 
+     // Work runs once per pending input outside every lock. Cooperative callers share a cancellation token with the job.
+-    Result Compile(int kind, std::string text, Work work, int milliseconds = time_limit_ms, std::shared_ptr<Cancel> cancel = {}, WaitLimit limit = WaitLimit::client) {
+-        const int budget = TimeBudget(milliseconds, limit);
++    // milliseconds 0 (the default) is the client's own limit, TimeLimitMs(); a caller's positive number stands as given.
++    Result Compile(int kind, std::string text, Work work, int milliseconds = 0, std::shared_ptr<Cancel> cancel = {}, WaitLimit limit = WaitLimit::client) {
++        const int budget = TimeBudget(milliseconds > 0 ? milliseconds : TimeLimitMs(), limit);
+         const auto deadline = Clock::now() + std::chrono::milliseconds(budget);
+         const auto state = state_;
+         std::unique_lock<std::mutex> lock(state->mutex);

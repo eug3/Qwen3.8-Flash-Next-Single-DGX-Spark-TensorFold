@@ -1,9 +1,24 @@
 # Changelog
 
 Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:v1.3.8-fb00ac3`, built by
-`scripts/prepare.sh` from TensorFold v1.3.8 (`fb00ac31`) plus `patches/` (0002 to 0016).
+`scripts/prepare.sh` from TensorFold v1.3.8 (`fb00ac31`) plus `patches/` (0002 to 0017).
 
 ## Unreleased
+
+**2026-12-03: patch 0017: the grammar compile limit is `TENSORFOLD_GRAMMAR_COMPILE_MS`; libtfgrammar is built from source.**
+On 2026-12-03 GSDJ Sense's forced tool calls (`tool_choice: "required"` or a named function) returned HTTP 400
+five times in an hour on the v1.3.8 build: `grammar compilation exceeds the 2000 ms time limit`. That ceiling is
+TensorFold's since v1.2.10 (`zig/src/grammar/tf_compile.h`), but its release archive carries the compiled
+`libtfgrammar.so`, so changing the source cannot change the running image. The recipe now builds the library in the
+image: `zig build ... grammar -Dxgrammar=...`, with TensorFold's own shim (`tf_grammar.cc`, `tf_budget.cc`) over the
+xgrammar v0.2.8 checkout it pins, at commit `97787376`; the checkout is pinned in `scripts/config.sh` and cloned through
+gh-proxy, as the engine's is. The archive and its SHA-256 are no longer used.
+Patch 0017 reads `TENSORFOLD_GRAMMAR_COMPILE_MS` once at the first compile: unset, blank, malformed or not positive
+keeps 2000; a positive value is capped at the fixed grammar's own 30000 ms. The recipe exports 30000. Checks on
+macOS with Zig 0.17.0: `zig build test-grammar-compile-host` 28/28; `zig build grammar` builds
+`zig-out/native/lib/libtfgrammar.dylib` from the pinned checkout; a three-second compile with the variable unset fails
+at 2003 ms, with it set to 30000 succeeds at 3001 ms, and a malformed value keeps the 2000 ms failure.
+The patch applies after `0002` to `0016` on v1.3.8 with no offset and reproduces the tested tree byte for byte.
 
 **2026-12-03: patch 0016: keepalives while a stream's reply is held back (on v1.3.8, after `0002` to `0015`).**
 TensorFold sends its SSE keepalive (`--sse-keepalive`, 15 s by default) when the generation loop finds no token chunk

@@ -3,7 +3,8 @@
 #   1. preflight: docker, the GPU, disk
 #   2. the image: tensorfold-native built from TensorFold (TF_REF) plus patches/*.patch with Zig, on NVIDIA's
 #      PyTorch container (kernels are embedded in the binary), with libjpeg-turbo, libwebp's decoder and the wheel's
-#      libpdfium (PDF parts, PDF=1) and libtfvideo (video, VIDEO=1) built over a pinned static FFmpeg; pulled prebuilt when a matching tag is reachable (PULL=0 skips
+#      libpdfium (PDF parts, PDF=1) and libtfvideo (video, VIDEO=1) built over a pinned static FFmpeg, and libtfgrammar (structured output) built from
+#      TensorFold's shim over the xgrammar release it pins, so patches/ reach the shim; pulled prebuilt when a matching tag is reachable (PULL=0 skips
 #      that), else built locally
 #   3. the checkpoint in the Hugging Face cache (~96 GiB for the NVIDIA FP4 default, ~122 GiB for CHECKPOINT=int4), at its pinned revision
 #   4. verify it: every shard its index names is there, and it is a checkpoint format this engine serves (ModelOpt NVFP4 or GPTQ int4)
@@ -116,7 +117,7 @@ if [[ $REBUILD -eq 1 || "$built_hash" != "$PATCHES_HASH" ]]; then
     --build-arg LIBWEBP_VERSION="$LIBWEBP_VERSION" --build-arg LIBWEBP_SHA256="$LIBWEBP_SHA256" \
     --build-arg PYPDFIUM2_WHEEL_URL="$PYPDFIUM2_WHEEL_URL" --build-arg PYPDFIUM2_AARCH64_SHA256="$PYPDFIUM2_AARCH64_SHA256" \
     --build-arg FFMPEG_VERSION="$FFMPEG_VERSION" --build-arg FFMPEG_SHA256="$FFMPEG_SHA256" \
-    --build-arg TF_RELEASE_VERSION="$TF_RELEASE_VERSION" --build-arg TF_RELEASE_AARCH64_SHA256="$TF_RELEASE_AARCH64_SHA256" \
+    --build-arg XGRAMMAR_REPO="$XGRAMMAR_REPO" --build-arg XGRAMMAR_TAG="$XGRAMMAR_TAG" --build-arg XGRAMMAR_COMMIT="$XGRAMMAR_COMMIT" \
     --build-arg PATCHES_HASH="$PATCHES_HASH" \
     -f - "$ctx" <<'DOCKERFILE'
 ARG BASE_IMAGE=nvcr.io/nvidia/pytorch:26.07-py3
@@ -150,19 +151,6 @@ RUN mkdir -p /opt/codecs/pdfium/lib /opt/codecs/pdfium/licenses && cd /src && \
     test -s /opt/codecs/pdfium/lib/libpdfium.so && \
     test -s /opt/codecs/pdfium/licenses/LICENSES/BSD-3-Clause.txt
 
-FROM ${BASE_IMAGE} AS grammar
-ARG TF_RELEASE_VERSION
-ARG TF_RELEASE_AARCH64_SHA256
-RUN mkdir -p /opt/tfrel && cd /tmp && \
-    curl -fsSL -o tf-rel.tar.gz "https://github.com/ashhart/TensorFold/releases/download/v${TF_RELEASE_VERSION}/tensorfold-${TF_RELEASE_VERSION}-linux-aarch64.tar.gz" && \
-    echo "${TF_RELEASE_AARCH64_SHA256}  tf-rel.tar.gz" | sha256sum -c - && \
-    tar -xzf tf-rel.tar.gz -C /opt/tfrel --strip-components=1 \
-      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/lib/libtfgrammar.so \
-      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/xgrammar-Apache-2.0.txt \
-      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/xgrammar-NOTICE.txt \
-      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/dlpack-Apache-2.0.txt && \
-    test -s /opt/tfrel/lib/libtfgrammar.so
-
 FROM ${BASE_IMAGE} AS build
 ARG ZIG_VERSION
 ARG ZIG_SHA256
@@ -175,6 +163,20 @@ ARG TF_REF
 RUN git init -q /tensorfold && cd /tensorfold && git remote add origin "${TF_REPO}" && \
     git fetch -q --depth 1 origin "${TF_REF}" && git checkout -q --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = "${TF_REF}"
+# libtfgrammar.so (structured output, tool_choice "required" and named functions) is TensorFold's shim (zig/src/grammar/tf_grammar.cc and tf_budget.cc) over
+# the xgrammar release TensorFold pins (zig/build/grammar.zig), built here after patches/ so the shim takes them too: the release archive's
+# copy keeps the grammar compile limit at its own 2000 ms, and a client's schema with wide enums takes longer on a busy Spark (patch 0017).
+# The checkout goes through gh-proxy: github.com is slow or unreachable from these Sparks, and its submodules resolve relative to it.
+ARG XGRAMMAR_REPO
+ARG XGRAMMAR_TAG
+ARG XGRAMMAR_COMMIT
+RUN case "${XGRAMMAR_REPO}" in \
+      https://gh-proxy.com/*) ;; \
+      *) echo "XGRAMMAR_REPO must go through gh-proxy on these Sparks: ${XGRAMMAR_REPO}" >&2; exit 1 ;; \
+    esac && \
+    git clone -q --depth 1 --branch "${XGRAMMAR_TAG}" --recurse-submodules "${XGRAMMAR_REPO}" /src/xgrammar && \
+    test "$(git -C /src/xgrammar rev-parse HEAD)" = "${XGRAMMAR_COMMIT}" && \
+    test "$(git -C /src/xgrammar describe --tags --exact-match)" = "${XGRAMMAR_TAG}"
 COPY patches /opt/tf-patches
 RUN cd /tensorfold && \
     for p in /opt/tf-patches/*.patch; do [ -e "$p" ] || continue; echo "applying $p"; git apply --check "$p" && git apply "$p" || exit 1; done
@@ -195,7 +197,8 @@ RUN mkdir -p /tmp/ffmpeg && cd /tmp/ffmpeg && \
 # `video` installs libtfvideo.so to native/lib, where the server's dlopen would find it beside the binary; it moves to libexec/tfvideo, off every candidate
 # path, so only VIDEO=1 (start.sh putting that directory on LD_LIBRARY_PATH) makes a server take video at all.
 RUN cd /tensorfold && /opt/zig/zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=fast -Dffmpeg=/opt/ffmpeg --prefix /opt/tensorfold \
-      -j"$(nproc)" fatbins native video && \
+      -j"$(nproc)" fatbins native video grammar -Dxgrammar=/src/xgrammar && \
+    test -s /opt/tensorfold/native/lib/libtfgrammar.so && \
     test -x /opt/tensorfold/native/bin/tensorfold-native && test -s /opt/tensorfold/native/lib/libtfvideo.so && \
     mkdir -p /opt/tensorfold/libexec/tfvideo && \
     mv /opt/tensorfold/native/lib/libtfvideo.so /opt/tensorfold/libexec/tfvideo/libtfvideo.so && \
@@ -211,9 +214,10 @@ COPY --from=codecs /opt/codecs/jpeg/lib/libturbojpeg.so* /opt/tensorfold/lib/
 COPY --from=codecs /opt/codecs/webp/lib/libwebpdecoder.so* /opt/tensorfold/lib/
 COPY --from=codecs /opt/codecs/pdfium/lib/libpdfium.so /opt/tensorfold/lib/libpdfium.so
 COPY --from=codecs /opt/codecs/pdfium/licenses /opt/tensorfold/share/doc/tensorfold/LICENSES-pdfium
-# the engine looks for libtfgrammar.so in <binary dir>/../lib, i.e. next to native/bin
-COPY --from=grammar /opt/tfrel/lib/libtfgrammar.so /opt/tensorfold/native/lib/libtfgrammar.so
-COPY --from=grammar /opt/tfrel/LICENSES /opt/tensorfold/share/doc/tensorfold/LICENSES-grammar
+# the engine looks for libtfgrammar.so in <binary dir>/../lib, i.e. next to native/bin: the grammar step installs it there, under the prefix
+COPY --from=build /src/xgrammar/LICENSE /opt/tensorfold/share/doc/tensorfold/LICENSES-grammar/xgrammar-Apache-2.0.txt
+COPY --from=build /src/xgrammar/NOTICE /opt/tensorfold/share/doc/tensorfold/LICENSES-grammar/xgrammar-NOTICE.txt
+COPY --from=build /src/xgrammar/3rdparty/dlpack/LICENSE /opt/tensorfold/share/doc/tensorfold/LICENSES-grammar/dlpack-Apache-2.0.txt
 RUN ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold-native
 ARG PATCHES_HASH
 LABEL tf.patches=${PATCHES_HASH} tf.kernels=embedded
