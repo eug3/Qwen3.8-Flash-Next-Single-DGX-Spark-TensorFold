@@ -39,7 +39,7 @@ is unchanged.
 ## Performance
 
 > **The sparkDash tables below are the v1.1.4 build's** (TensorFold v1.1.4 with its patches `0001` to `0017`, 2026-10-27). The recipe now builds
-> TensorFold v1.3.8 with patches `0002` to `0015` ([What the patches are](#what-the-patches-are); the A/B below ran on v1.2.7 with `0001` to `0004`); sparkDash has not been
+> TensorFold v1.3.8 with patches `0002` to `0016` ([What the patches are](#what-the-patches-are); the A/B below ran on v1.2.7 with `0001` to `0004`); sparkDash has not been
 > re-run on it. What has been
 > measured is an A/B of the two builds with `tools/bench_streams.py` on the same Spark (2026-11-12, defaults, greedy, 256 tokens, median of 3,
 > every stream the same prompt; v1.2.7 here with its default 1,536-row passes):
@@ -587,6 +587,7 @@ Drafted replies are still checked: a drafted reply matches `"draft": false`.
 | `0013` | opt-in: the MoE slots in bf16 (`tf_nvfp4_tile_down_b16`, the MXFP8 shared down's bf16 launches and `fn_hc_writeback_*_b16` halve the bytes the down kernels write and the write-back reads; passes under 256 rows keep fp32 and round on read, so a row's bits do not depend on its pass). Changes the numbers: `TF_FLASHNEXT_MOE_B16=1` turns it on, default `0` |
 | `0014` | strided MXFP8 prompt tiles (direct into `y`'s slot, zero `sharedScatter`) and grouped MXFP8 `qmmf` decode launches for shared-expert gate+up below `fuse_split_n` |
 | `0015` | BF16 scale-folded NVFP4 prompt expert K32 tiles (`TF_FLASHNEXT_PROMPT_EXPERT_FAST=1`, prompt passes only), Blackwell programmatic dependent launch (`TF_FLASHNEXT_PDL=1`) on Flash Next `qmmf` decode lanes, and strict `environment.zig` registration for patches `0006`–`0015` |
+| `0016` | the SSE keepalive (`--sse-keepalive`, 15 s) goes out whenever nothing has reached the client for the period, counted from the stream's last write. TensorFold (v1.2.7 to v1.3.8 alike) counts it from the generation loop's last hand-off to the output and asks only between token chunks, so a reply the one-call policy held back (`parallel_tool_calls: false`: every delta of the call goes streamer to policy and none to the client) read as written and the stream stayed silent for the whole call; a client with an idle timeout left, and the engine decoded on to the call's end. Same replies. A client that leaves during a held reply is now found within the period. Unit test: `zig build test-keepalive-held-host` |
 
 The v1.1.4 build carried seventeen patches. TensorFold has had most of the rest itself since v1.2.7, and the recipe sets its switches for them in `scripts/config.sh`:
 
@@ -659,6 +660,7 @@ covers this repository's scripts only.
   TensorFold's own Flash Next CUDA engine (code by Ash Hart and the TensorFold contributors, under TensorFold's licenses). The list, with where each
   idea comes from, is in [`CREDITS.md`](CREDITS.md): the image budget (0002; the retired 0001 loaded the quantized vision tower, upstream since v1.3.3), fp8 KV (0003; the format adapted from MiaAI-Lab's GLM recipe patch 0038)
   and the MXFP8 prompt tile (0004).
+- **Patch 0016 (keepalives while a reply is held back):** by [eug3](https://github.com/eug3).
 - **Patch 0005 (video parts):** by [chai-md](https://github.com/chai-md) in
   [#90](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/pull/90), re-based onto TensorFold v1.2.7 (now carried on v1.3.8) by MiaAI-Lab and
   MIT License like the rest of `patches/`.

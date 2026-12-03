@@ -1,9 +1,30 @@
 # Changelog
 
 Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:v1.3.8-fb00ac3`, built by
-`scripts/prepare.sh` from TensorFold v1.3.8 (`fb00ac31`) plus `patches/` (0002 to 0015).
+`scripts/prepare.sh` from TensorFold v1.3.8 (`fb00ac31`) plus `patches/` (0002 to 0016).
 
 ## Unreleased
+
+**2026-12-03: patch 0016: keepalives while a stream's reply is held back (on v1.3.8, after `0002` to `0015`).**
+TensorFold sends its SSE keepalive (`--sse-keepalive`, 15 s by default) when the generation loop finds no token chunk
+and the time since its last hand-off to the output has passed the period; v1.3.8 still does (the loop and
+`stream_live.zig` are v1.2.7's). A hand-off is not a write: under `parallel_tool_calls: false` the streamer hands the
+one-call policy every delta of the call and the policy sends none to the client until the call is complete, so a long
+structured answer kept the loop handing off, kept the count fresh and kept the stream silent the whole way (one request
+on 2026-12-03 on the v1.2.7 build: 13,885 tokens in 306.9 s, about 7,600 of them after the last byte the gateway saw).
+A client with an idle timeout left at its limit (GSDJ Sense's 180 s stream idle guard: 63 of 63 cancels that day, each
+180.0 to 180.5 s after the last byte the gateway received), and the engine decoded on to the call's end.
+The patch counts the silence from the output's own last write (`stream_live.Tally` wraps the route's `Out`: open, event,
+reply, keepalive and a translated route's progress event mark the time) and asks on every loop pass, so the keepalive
+goes out each period in which nothing reached the client, held calls included. Replies are unchanged; a client that
+leaves during a held reply is now found within the period and its request is cancelled instead of decoding to the end.
+Unit test (`zig build test-keepalive-held-host`, `zig/src/server/keepalive_held_test.zig`): a Qwen-form call trickled
+one byte every 5 ms under a 50 ms period. Without the patch the stream got 7 keepalives, all before the streamer's
+first held delta, then silence to the call; with it, one every period to the call, and a client that stops answering
+keepalives has its request cancelled. Server unit tests on v1.3.8 + `0002` to `0016` (Zig 0.17.0, macOS): 2276 passed,
+24 skipped, 0 failed. What it does not do: a proxy that parses SSE and writes its own frames drops comment lines, so
+LiteLLM in front of this server still sends its client nothing while the call is held (measured: keepalives every 5 s
+arrive at LiteLLM from Magpie, none leave it).
 
 **2026-12-02: TensorFold v1.3.7 to v1.3.8 (`fb00ac31`): same replies, all 14 patches (`0002`–`0015`) still apply.**
 - `TF_REF`, the release archive (`libtfgrammar.so`, SHA-256 `908d5444…`, the release's own `.sha256`) and the image tag (`tensorfold-qwen38:v1.3.8-fb00ac3`)
