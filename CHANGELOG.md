@@ -5,6 +5,16 @@ Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:
 
 ## Unreleased
 
+**2026-12-03: both Sparks now serve v1.3.8.** The second Spark (139) runs the same image
+(`tensorfold-qwen38:v1.3.8-fb00ac3`, patches `0002`–`0017`, fingerprint `1595032ce28f`), built from source there
+(`./scripts/prepare.sh`, `PULL=0`), load 70 s with the window self-check 1,176/1,176. Its checks:
+`tools/exact.py` PASS, `exact.py --pad 3000` PASS, `tools/toolcheck.py` 3/3, `tools/visioncheck.py` OK,
+`tools/prompt_reuse.py 30000` PASS (worst follow-up 99.3%, 0.38 s), `tools/context_boundary.py --context 262144`
+16 checks PASS, and `TENSORFOLD_GRAMMAR_COMPILE_MS=30000` in the container. `bench_streams.py` there: decode prose
+59.3 / 215.0 tok/s and code 50.3 / 185.6 at 1 / 4 streams, prefill 2,589 tok/s at 4.0k and 2,881 at 31.5k tokens,
+against 2,434 / 2,431 on the v1.2.7 build it replaced. Both Sparks keep `tensorfold-qwen38:v1.2.7-93a2e93` for a
+rollback (`git checkout 4238157 && ./start.sh`).
+
 **2026-12-03: the v1.3.8 build on the first Spark (138): full checks pass, speed on par with v1.2.7.**
 Image `tensorfold-qwen38:v1.3.8-fb00ac3` (patches `0002`–`0017`, fingerprint `1595032ce28f`, built from
 `fb00ac31`), `./start.sh` defaults with `PARALLEL=4` and fp8 KV, load 73 s with the window self-check
