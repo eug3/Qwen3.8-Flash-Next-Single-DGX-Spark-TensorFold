@@ -5,6 +5,26 @@ Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:
 
 ## Unreleased
 
+**2026-12-03: the v1.3.8 build on the first Spark (138): full checks pass, speed on par with v1.2.7.**
+Image `tensorfold-qwen38:v1.3.8-fb00ac3` (patches `0002`–`0017`, fingerprint `1595032ce28f`, built from
+`fb00ac31`), `./start.sh` defaults with `PARALLEL=4` and fp8 KV, load 73 s with the window self-check
+(1,176/1,176 widths 1–48). Checks: `tools/exact.py` PASS (6 drafted replies, 538 drafts accepted, every hash equal to
+the `"draft": false` ones), `exact.py --pad 3000` PASS (555 drafts), `tools/toolcheck.py` 3/3,
+`tools/visioncheck.py` OK, `tools/prompt_reuse.py 30000` PASS (cold 31,557 tokens in 12.2 s, worst follow-up 99.3%,
+0.35 s), `tools/context_boundary.py --context 262144` 16 checks PASS, 200k `needle.py` found (83.5 s).
+Speed, same host, `tools/bench_streams.py --streams 1,2,4 --sizes 5000,12000,40000 --reps 3` against the v1.2.7
+build it replaced (greedy): decode prose 61.2/119.1/214.2 tok/s against 61.1/116.0/202.3 (+0/+3/+6%), code
+52.6/101.2/185.0 against 53.4/99.4/177.8 (-2/+2/+4%), prefill at 4.0k/9.5k/31.5k tokens 2,621/2,795/2,837 tok/s
+against 2,434/2,483/2,431 (+8/+13/+17%). Sampled thinking replies under `tool_choice` with a strict schema, the GSDJ
+Sense shape, were measured with the same probe on this Spark and on the other one that still ran v1.2.7, at the same
+time: aggregate 63.6/101.8/129.9/152.9 tok/s at 1/2/3/4 streams against 70.9/106.7/133.4/155.6 (-10.4/-4.6/-2.6/-1.7%),
+and tokens divided by the whole request's wall time 33.5/26.9/23.4/20.3 against 35.6/27.9/23.1/20.2, so per-request
+speed within 1 to 6%. A sampled reply's rate must be counted over the whole request, not between its first and last
+data event: a call the one-call policy holds back leaves a silent tail at the end of the stream, so the
+last-event gap overstates the old build (its tail is longer) and understates this one.
+An earlier reading that called this build 3 to 8 times slower came from comparing Magpie's routing log across
+different times and different prose, with that last-event gap as the divisor; it does not reproduce.
+
 **2026-12-03: patch 0017: the grammar compile limit is `TENSORFOLD_GRAMMAR_COMPILE_MS`; libtfgrammar is built from source.**
 On 2026-12-03 GSDJ Sense's forced tool calls (`tool_choice: "required"` or a named function) returned HTTP 400
 five times in an hour on the v1.3.8 build: `grammar compilation exceeds the 2000 ms time limit`. That ceiling is
