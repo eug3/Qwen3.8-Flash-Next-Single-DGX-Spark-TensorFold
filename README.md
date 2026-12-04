@@ -33,8 +33,9 @@ PyTorch 容器里。单 GPU；图像输入默认开启（`VISION=1`），视频�
 
 ## 性能
 
-> **下面的 sparkDash 表格仍是 v1.1.4 构建的实测**（TensorFold v1.1.4 + 其补丁 `0001`–`0017`，2026-10-27），尚未在新构建上重跑。
-> 当前配方构建的是 TensorFold **v1.3.8** + 补丁 `0002`–`0017`。
+> 下面分三层：**当前构建的实测**（本仓库两台机器，`tools/bench_streams.py`）→ 上游 PR #94 在 `PARALLEL=5` 下的实测 →
+> **v1.1.4 构建的 sparkDash 历史基线**。sparkDash 尚未在 v1.3.8 上重跑，所以那张大表仍是 v1.1.4 的；新构建的数字以
+> `bench_streams.py` 为准，两者**不可直接比较**（prompt 更短，且 code 行没有关思考，见下）。
 
 ### 本仓库两台机器的实测（2026-12-03）
 
@@ -66,6 +67,9 @@ prose **62.2 / 172.5 / 253.9 tok/s**、code **53.4 / 148.1 / 224.8 tok/s**（1 /
 prefill **2,750 / 2,906 / 2,699 tok/s**（4k / 31k / 126k，16k 处峰值 **2,947**）；199,730 token needle 的 prefill **81.02 s**。
 
 ### v1.1.4 构建的 sparkDash 表格（历史基线）
+
+> 这张表是 2026-10-27 在 v1.1.4 上测的，保留作为下面「逐版本对比」的参照。sparkDash 没有在 v1.3.8 上重跑；
+> 当前构建的数字是上面的 `bench_streams.py`。表里引用的 A/B 是 v1.2.7 配 `0001`–`0004`。
 
 默认 checkpoint、`./start.sh` 默认设置（262,144 窗口、5 并发、fp8 KV、视觉开、MTP drafts、TensorFold v1.1.4 + 补丁 `0001`–`0017`）。
 单台 DGX Spark（GB10），用 [sparkDash](https://github.com/MiaAI-Lab/sparkDash) 的 Decode / Prefill 基准在同一台机器上测得（无网络往返）。
@@ -125,6 +129,22 @@ v1.3.8 + `0002`–`0017`（2026-12-03，两台 Spark，`./start.sh` 默认 + `PA
 上游 PR #94 在其 `PARALLEL=5` 环境下的完整检查（`zig build test-cuda-host`、`compile-cuda-tests`、`check-native-cuda-host`、
 `prepare.sh`、`harden.sh` 启动闸门、`exact`、`--pad 3000`、`toolcheck`、`visioncheck`、`prompt_reuse`、200k needle、
 `context_boundary`）记录在其 PR 说明与 CHANGELOG 中。
+
+#### 逐版本历史记录（对比数据）
+
+新构建与旧构建的对比都按「同机、同日、同参数」取，避免跨机器与跨文本带来的假差异；完整记录见
+[`CHANGELOG.md`](CHANGELOG.md)。
+
+| 构建 | 补丁 | 当时的对比结论 |
+| --- | --- | --- |
+| **v1.3.8** | `0002`–`0017` | 对比 v1.2.7（同机同日）：prefill **+8% / +13% / +17%**（4k / 9.5k / 31.5k），31.5k 首 token 12.94 s → **11.08 s**；decode prose +0 / +3 / +6%、code −2 / +2 / +4%（1 / 2 / 4 路）；Sense 类采样负载持平（合计 −1.7% ~ −10.4%，单请求 1–6%） |
+| v1.3.8（PR #94） | `0002`–`0015` | `PARALLEL=5`：prose 62.2 / 172.5 / 253.9、code 53.4 / 148.1 / 224.8 tok/s（1 / 3 / 5 路），prefill 2,750 / 2,906 / 2,699 tok/s（4k / 31k / 126k） |
+| v1.3.6 | `0002`–`0005` | 与 v1.3.5 相比 decode 差 ±0.5%、prefill 快 0–0.9%；十个新服务器上 `exact.py` 输出逐字节相同 |
+| v1.3.5 | `0002`–`0005` | 与 v1.3.4 相比 decode ±0.5%、prefill 快 0–0.9%；`WINDOW_CHECK` 让单流重复长文本解码约快 25% |
+| v1.3.4 | `0002`–`0005` | 与 v1.3.2 相比 decode/prefill 都在 0.5% 内；`GATHER_EARLY` 让新服务器上 5 流采样 decode +4.7% |
+| v1.3.2 | `0001`–`0005` | 与 v1.3.0 相比 decode ±0.5%，fused read-out（`READOUT_FUSED`）给 prefill 约 +4%；200k needle 92.7 s（v1.3.0 为 95.6 s） |
+| v1.2.7 | `0001`–`0004` | 与更早的 v1.1.4 相比：decode 1 / 3 / 5 路 +1% / +17% / +37%（prose）、prefill −9% / −16% / −15%；补丁 `0004` 把 prefill 拉回 2,303 / 2,443 / 2,293 tok/s |
+| v1.1.4 | `0001`–`0017` | sparkDash 表格即此版本的实测（见[性能](#性能)），也是上面各版本对比的基准 |
 
 ## 环境要求
 

@@ -41,9 +41,40 @@ is unchanged.
 
 ## Performance
 
-> **The sparkDash tables below are the v1.1.4 build's** (TensorFold v1.1.4 with its patches `0001` to `0017`, 2026-10-27). The recipe now builds
-> TensorFold v1.3.8 with patches `0002` to `0017` ([What the patches are](#what-the-patches-are); the A/B below ran on v1.2.7 with `0001` to `0004`); sparkDash has not been
-> re-run on it. What has been
+### The current build (v1.3.8 with patches `0002` to `0017`)
+
+Two Sparks, 2026-12-03, `tools/bench_streams.py` (greedy, `--streams 1,2,4 --sizes 5000,12000,40000 --reps 3`, `./start.sh` defaults
+except `PARALLEL=4`, fp8 KV, `VISION=1`, `VIDEO=0`), the second column from the v1.2.7 build the first Spark replaced (same host, same
+day, same settings):
+
+| | v1.2.7 + its 13 patches | **v1.3.8 + `0002`–`0017`** | Change |
+| --- | ---: | ---: | ---: |
+| Decode prose, 1 / 2 / 4 streams (total tok/s) | 61.1 / 116.0 / 202.3 | **61.2 / 119.1 / 214.2** | +0% / +3% / +6% |
+| Decode code, 1 / 2 / 4 streams (total tok/s) | 53.4 / 99.4 / 177.8 | **52.6 / 101.2 / 185.0** | -2% / +2% / +4% |
+| Prefill 4.0k / 9.5k / 31.5k tokens (tok/s) | 2,434 / 2,483 / 2,431 | **2,621 / 2,795 / 2,837** | +8% / +13% / +17% |
+| Time to first token at 31.5k tokens | 12.94 s | **11.08 s** | -1.9 s |
+
+The second Spark: prose 59.3 / 215.0 tok/s and code 50.3 / 185.6 at 1 / 4 streams, prefill 2,589 tok/s at 4.0k and 2,881 at 31.5k.
+
+Upstream's own run of v1.3.8 with `0002` to `0015`, `PARALLEL=5`, `tools/bench_streams.py` (2026-12-02): prose 62.2 / 172.5 / 253.9 tok/s
+and code 53.4 / 148.1 / 224.8 at 1 / 3 / 5 streams; prefill 2,750 / 2,906 / 2,699 tok/s at 4k / 31k / 126k (peak 2,947 at 16k); the
+199,730-token needle prefilled in 81.02 s.
+
+**Sampled, thinking, grammar-masked traffic** (the GSDJ Sense shape: `temperature=1.0`, `top_p=0.95`, `top_k=20`, thinking high, a forced
+named tool call with a JSON schema, `parallel_tool_calls: false`), measured on both Sparks at the same time against the v1.2.7 Spark:
+aggregate **63.6 / 101.8 / 129.9 / 152.9 tok/s** at 1 / 2 / 3 / 4 streams against **70.9 / 106.7 / 133.4 / 155.6** (-1.7% to -10.4%), and
+completion tokens over the whole request's wall time 33.5 / 26.9 / 23.4 / 20.3 against 35.6 / 27.9 / 23.1 / 20.2. A sampled reply's rate
+has to be taken over the whole request: a call the one-call policy holds back leaves a silent tail at the end of the stream, and the older
+build's longer tail inflates any rate divided by the last data event's time.
+
+`tools/bench_streams.py` numbers are not comparable with the sparkDash tables below: its prompts are shorter and it leaves thinking on for
+the code rows, as the note under those tables says.
+
+### Historical baseline: the v1.1.4 build's sparkDash tables
+
+> **These tables are the v1.1.4 build's** (TensorFold v1.1.4 with its patches `0001` to `0017`, 2026-10-27), kept as the record the
+> version-by-version comparisons below refer to. sparkDash has not been re-run on v1.3.8; the current build's numbers are the
+> `bench_streams.py` ones above. The A/B quoted with these tables ran on v1.2.7 with `0001` to `0004`. What has been
 > measured is an A/B of the two builds with `tools/bench_streams.py` on the same Spark (2026-11-12, defaults, greedy, 256 tokens, median of 3,
 > every stream the same prompt; v1.2.7 here with its default 1,536-row passes):
 >
@@ -132,15 +163,7 @@ On the v1.3.8 build with patches `0002` to `0017` (2026-12-03, two Sparks, `./st
 `tools/exact.py --pad 3000` (555 drafts accepted), `tools/toolcheck.py` 3/3, `tools/visioncheck.py`,
 `tools/prompt_reuse.py 30000` (cold 31,557 tokens in 12.2 s, worst follow-up 99.3%), `tools/context_boundary.py --context 262144`
 (16 checks), a 200,000-token `needle.py` (prefill 83.5 s, found), the boot window self-check (1,176/1,176 widths 1–48), and a load
-of 73 s and 70 s. `tools/bench_streams.py` on the first Spark, against the v1.2.7 build it replaced (greedy, same host, same day):
-prose 61.2 / 119.1 / 214.2 tok/s at 1 / 2 / 4 streams against 61.1 / 116.0 / 202.3 (+0 / +3 / +6%), code 52.6 / 101.2 / 185.0
-against 53.4 / 99.4 / 177.8 (-2 / +2 / +4%), prefill 2,621 / 2,795 / 2,837 tok/s at 4.0k / 9.5k / 31.5k tokens against
-2,434 / 2,483 / 2,431 (+8 / +13 / +17%). The second Spark reports prose 59.3 / 215.0 and code 50.3 / 185.6 tok/s at 1 / 4 streams,
-prefill 2,589 / 2,881 tok/s. Sampled thinking replies with a forced named tool call and a JSON schema, the GSDJ Sense shape, were
-measured at the same time on both Sparks: aggregate 63.6 / 101.8 / 129.9 / 152.9 tok/s at 1 / 2 / 3 / 4 streams against
-70.9 / 106.7 / 133.4 / 155.6 on v1.2.7 (-1.7% to -10.4%), and tokens over the whole request's wall time 33.5 / 26.9 / 23.4 / 20.3
-against 35.6 / 27.9 / 23.1 / 20.2. A sampled reply's rate must be taken over the whole request: a call the one-call policy holds
-back leaves a silent tail, and the older build's longer tail inflates a rate divided by the last data event's time.
+of 73 s and 70 s. The speed those two builds show is in [Performance](#performance).
 
 On the v1.3.8 build with patches `0002` to `0015` (2026-12-02, one Spark, `./start.sh` defaults: `VISION=1`, `CONTEXT=262144`, `PARALLEL=5`, `fp8` KV, `VIDEO=0`): `zig build test-cuda-host` (0 failed), `zig build compile-cuda-tests`, `zig build check-native-cuda-host`, `scripts/prepare.sh` (`fatbins native video`), the `scripts/harden.sh` boot gate, boot window self-check (1,176/1,176 widths 1–48), `tools/exact.py` (538 drafts accepted, bit-identical hashes), `tools/exact.py --pad 3000` (555 drafts accepted, bit-identical hashes), `tools/toolcheck.py` 3/3, `tools/visioncheck.py`, `tools/prompt_reuse.py 30000` (31,557 tokens cold in 11.39 s, follow-ups worst 99.3%), `tools/needle.py` (199,730 tokens, needle at 60%, prefill 81.02 s, found yes), `tools/context_boundary.py --context 262144` (16 checks), and `tools/bench_streams.py` (prose 1..5: 62.2 / 121.0 / 172.5 / 218.6 / 253.9 tok/s; code 1..5: 53.4 / 102.9 / 148.1 / 188.9 / 224.8 tok/s; prefill 4k..126k: 2,750 / 2,912 / 2,947 / 2,906 / 2,830 / 2,699 tok/s) all pass. Upstream v1.3.7
 fixes `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` ([TensorFold#5358](https://github.com/ashhart/TensorFold/pull/5358), closing

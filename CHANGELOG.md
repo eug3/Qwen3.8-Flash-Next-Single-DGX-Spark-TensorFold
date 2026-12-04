@@ -5,6 +5,15 @@ Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:
 
 ## Unreleased
 
+**2026-12-04: both READMEs now lead with the current build's measurements, and the Chinese one carries the version history.**
+`README.en.md` keeps its v1.1.4 sparkDash tables but under a "Historical baseline" heading, with a new "The current build" section
+above them: the same-host v1.2.7-against-v1.3.8 `bench_streams.py` table (prefill +8% / +13% / +17%, 31.5k-token first token 12.94 s to
+11.08 s, decode +0 / +3 / +6% prose and -2 / +2 / +4% code at 1 / 2 / 4 streams), upstream's `PARALLEL=5` run, and the sampled
+thinking, grammar-masked comparison measured on both Sparks at once. It says there that `bench_streams.py` and sparkDash numbers are
+not comparable, which the old note only implied. `README.md` gains the same framing and a per-version table under Checks (v1.3.8 to
+v1.1.4) holding each build's own comparison figures, so the history reads as measured deltas rather than prose. The benchmark numbers
+moved out of Checks into Performance, where they belong, in both files.
+
 **2026-12-04: the README is Chinese by default, and `README.en.md` is the English one.**
 `README.md` is now the Chinese document (571 lines) and the default one to read: it records this fork's two-Spark deployment
 (138 and 139, `PARALLEL=4`), the measured speed against the v1.2.7 build, patches `0016`/`0017`, the
