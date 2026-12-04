@@ -1,7 +1,7 @@
 <h1 align="center">单台 DGX Spark 上的 Qwen3.8 Flash Next（TensorFold）</h1>
 
 <p align="center">
-  <sub>上游配方由 <a href="https://x.com/MiaAI_lab">Mia's AI Lab</a> 维护 · 本仓库是其 fork，用于内网两台 Spark 的部署</sub>
+  <sub>上游配方由 <a href="https://x.com/MiaAI_lab">Mia's AI Lab</a> 维护 · 本仓库是其 fork </sub>
 </p>
 
 > **语言：** 本文是**默认**的中文版。英文版见 [`README.en.md`](README.en.md)。两份内容与发布号一致，改动会同步。
