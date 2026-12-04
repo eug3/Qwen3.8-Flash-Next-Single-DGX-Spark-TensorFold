@@ -32,7 +32,8 @@ def check(name: str, problems: list[str]) -> None:
         print(f"ok   {name}")
 
 
-def window_problems(where: str, text: str, cap: int) -> list[str]:
+def window_problems(where: str, text: str, cap: int,
+                   none_phrase: str = r"no YaRN|refus|not supported") -> list[str]:
     """Lines that offer a context above the engine's cap, or a YaRN that would lift it."""
     bad = []
     for at, line in enumerate(text.splitlines(), 1):
@@ -40,7 +41,7 @@ def window_problems(where: str, text: str, cap: int) -> list[str]:
         number = re.search(r"1[ ,]?048[ ,]?576", line)
         if number and not guard_line and re.search(r"\bCONTEXT\b", line, re.I):
             bad.append(f"{at}: offers {number.group(0)} as a CONTEXT setting: {line.strip()}")
-        if re.search(r"\bYaRN\b", line) and not re.search(r"no YaRN|refus|not supported", line, re.I):
+        if re.search(r"\bYaRN\b", line) and not re.search(none_phrase, line, re.I):
             bad.append(f"{at}: advertises YaRN without saying this engine has none: {line.strip()}")
     return bad
 
@@ -82,6 +83,18 @@ else:
         "the vision section says the engine decodes images itself",
         [l.strip() for l in body.splitlines() if "Pillow" in l or "PyAV" in l],
     )
+
+# ---- the Chinese README -------------------------------------------------------------------
+
+ZH = ROOT / "README.zh-CN.md"
+if not ZH.exists():
+    check("README.zh-CN.md exists", ["missing: the English README links to it"])
+else:
+    zh = ZH.read_text(encoding="utf-8")
+    check("README.md links to the Chinese version", [] if "(README.zh-CN.md)" in README else ["no link to README.zh-CN.md"])
+    check("the Chinese README links to the English one", [] if "(README.md)" in zh else ["no link back to README.md"])
+    check(f"README.zh-CN.md keeps the window at {cap}",
+          window_problems("README.zh-CN.md", zh, cap, none_phrase=r"no YaRN|refus|not supported|没有 YaRN|无 YaRN|不支持|拒绝"))
 
 if failures:
     print(f"\n{len(failures)} claim(s) in the docs do not match this build")

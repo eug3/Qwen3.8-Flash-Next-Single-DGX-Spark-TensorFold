@@ -7,6 +7,9 @@
   <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
 </p>
 
+> **Chinese version:** [`README.zh-CN.md`](README.zh-CN.md) is the same document in Chinese (this file stays the English one; the
+> Chinese copy also records this fork's two-Spark deployment and its patches `0016`/`0017`).
+
 > **NVIDIA's quantization-aware-distilled (QAD) FP4 checkpoint, close to bf16.** The default model is
 > [`nvidia/Qwen3.8-Flash-Next-FP4-Local`](https://huggingface.co/nvidia/Qwen3.8-Flash-Next-FP4-Local): NVIDIA trained the
 > NVFP4 and MXFP8 weights against the bf16 model as teacher, so the 4-bit weights are tuned to match it. On NVIDIA's own
@@ -61,7 +64,7 @@ is unchanged.
 > v1.3.5 (2026-11-26) prefills the same (2,388 / 2,532 / 2,379 tok/s) and decodes the same, and its boot-checked copy window
 > (`TF_FLASHNEXT_WINDOW_CHECK=1`, now the recipe's default) makes one stream repeating a ~1,900-token text 25% faster (314 to 392 tok/s).
 > v1.3.6 (2026-11-27) prefills the same (2,386 / 2,532 / 2,385 tok/s), decodes the same and copies the same (393 tok/s), with the same replies.
-> v1.3.8 with patches `0002` to `0015` and the current defaults (2026-12-02, `tools/bench_streams.py`, `VISION=1`, `CONTEXT=262144`, `PARALLEL=5`, `fp8` KV) decodes prose **62.2 / 172.5 / 253.9 tok/s** and code **53.4 / 148.1 / 224.8 tok/s** at 1 / 3 / 5 streams, prefills **2,750 / 2,906 / 2,699 tok/s** at 4k / 31k / 126k tokens (peaking at **2,947 tok/s** at 16k), and runs the 199,730-token needle prefill in **81.02 s**.
+> v1.3.8 with patches `0002` to `0015` for that run (the recipe now carries `0002` to `0017`) and the current defaults (2026-12-02, `tools/bench_streams.py`, `VISION=1`, `CONTEXT=262144`, `PARALLEL=5`, `fp8` KV) decodes prose **62.2 / 172.5 / 253.9 tok/s** and code **53.4 / 148.1 / 224.8 tok/s** at 1 / 3 / 5 streams, prefills **2,750 / 2,906 / 2,699 tok/s** at 4k / 31k / 126k tokens (peaking at **2,947 tok/s** at 16k), and runs the 199,730-token needle prefill in **81.02 s**.
 
 Numbers for the default checkpoint, **`nvidia/Qwen3.8-Flash-Next-FP4-Local`** (NVIDIA's QAD FP4 export), as `./start.sh` served it: 262,144-token
 window, 5 requests at once, fp8 KV, vision on, MTP drafts, TensorFold v1.1.4 with patches `0001` to `0017`. One DGX Spark (GB10), measured with
@@ -123,6 +126,21 @@ prose +2% at one request, +17% at two, +43% at four and +27% at five; code +30%,
 The Python numbers come from an earlier run with its own settings, so read these percentages as indicative.
 
 ### Checks
+
+On the v1.3.8 build with patches `0002` to `0017` (2026-12-03, two Sparks, `./start.sh` defaults except `PARALLEL=4`, `fp8` KV,
+`VIDEO=0`), all passing on **both**: `tools/exact.py` (538 drafts accepted, every reply equal to the `"draft": false` ones),
+`tools/exact.py --pad 3000` (555 drafts accepted), `tools/toolcheck.py` 3/3, `tools/visioncheck.py`,
+`tools/prompt_reuse.py 30000` (cold 31,557 tokens in 12.2 s, worst follow-up 99.3%), `tools/context_boundary.py --context 262144`
+(16 checks), a 200,000-token `needle.py` (prefill 83.5 s, found), the boot window self-check (1,176/1,176 widths 1–48), and a load
+of 73 s and 70 s. `tools/bench_streams.py` on the first Spark, against the v1.2.7 build it replaced (greedy, same host, same day):
+prose 61.2 / 119.1 / 214.2 tok/s at 1 / 2 / 4 streams against 61.1 / 116.0 / 202.3 (+0 / +3 / +6%), code 52.6 / 101.2 / 185.0
+against 53.4 / 99.4 / 177.8 (-2 / +2 / +4%), prefill 2,621 / 2,795 / 2,837 tok/s at 4.0k / 9.5k / 31.5k tokens against
+2,434 / 2,483 / 2,431 (+8 / +13 / +17%). The second Spark reports prose 59.3 / 215.0 and code 50.3 / 185.6 tok/s at 1 / 4 streams,
+prefill 2,589 / 2,881 tok/s. Sampled thinking replies with a forced named tool call and a JSON schema, the GSDJ Sense shape, were
+measured at the same time on both Sparks: aggregate 63.6 / 101.8 / 129.9 / 152.9 tok/s at 1 / 2 / 3 / 4 streams against
+70.9 / 106.7 / 133.4 / 155.6 on v1.2.7 (-1.7% to -10.4%), and tokens over the whole request's wall time 33.5 / 26.9 / 23.4 / 20.3
+against 35.6 / 27.9 / 23.1 / 20.2. A sampled reply's rate must be taken over the whole request: a call the one-call policy holds
+back leaves a silent tail, and the older build's longer tail inflates a rate divided by the last data event's time.
 
 On the v1.3.8 build with patches `0002` to `0015` (2026-12-02, one Spark, `./start.sh` defaults: `VISION=1`, `CONTEXT=262144`, `PARALLEL=5`, `fp8` KV, `VIDEO=0`): `zig build test-cuda-host` (0 failed), `zig build compile-cuda-tests`, `zig build check-native-cuda-host`, `scripts/prepare.sh` (`fatbins native video`), the `scripts/harden.sh` boot gate, boot window self-check (1,176/1,176 widths 1–48), `tools/exact.py` (538 drafts accepted, bit-identical hashes), `tools/exact.py --pad 3000` (555 drafts accepted, bit-identical hashes), `tools/toolcheck.py` 3/3, `tools/visioncheck.py`, `tools/prompt_reuse.py 30000` (31,557 tokens cold in 11.39 s, follow-ups worst 99.3%), `tools/needle.py` (199,730 tokens, needle at 60%, prefill 81.02 s, found yes), `tools/context_boundary.py --context 262144` (16 checks), and `tools/bench_streams.py` (prose 1..5: 62.2 / 121.0 / 172.5 / 218.6 / 253.9 tok/s; code 1..5: 53.4 / 102.9 / 148.1 / 188.9 / 224.8 tok/s; prefill 4k..126k: 2,750 / 2,912 / 2,947 / 2,906 / 2,830 / 2,699 tok/s) all pass. Upstream v1.3.7
 fixes `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` ([TensorFold#5358](https://github.com/ashhart/TensorFold/pull/5358), closing
@@ -483,6 +501,7 @@ Every setting lives in [`scripts/config.sh`](scripts/config.sh). Override it fro
 | `MAX_VIDEOS` | `4` | videos a request (`--vision-max-videos`, 1 to 16), with `VIDEO=1` |
 | `TENSORFOLD_VIDEO_TOKENS` | `16384` | the rows a request's videos share (`--vision-video-tokens`, 64 to 262,144), with `VIDEO=1` |
 | `TENSORFOLD_VISION_WORKSPACE_MIB` | `2048` | kept out of the KV budget for the vision path (the tower and its scratch) |
+| `TENSORFOLD_GRAMMAR_COMPILE_MS` | `30000` | patch `0017`: the longest a request waits for its grammar to compile. TensorFold's own limit is a fixed 2000 ms since v1.2.10, and a schema with wide enums takes 2 to 5 s on a busy Spark, past which the request is a 400; unset, blank or malformed keeps 2000 |
 | `SERVED_NAME` | `Qwen3.8-Flash-Next` | the model id in `/v1/models` |
 | `PORT` / `HOST` | `8888` / `0.0.0.0` | where the API listens |
 | `KV_DTYPE` | `fp8` | lossy (~98.8% top-1 agreement with bf16, about 1.8x the pool). `bf16` is exact. Works with `VISION=1`. Adapted from MiaAI-Lab's GLM recipe patch `0038-glm-kv-fp8` |
@@ -553,6 +572,9 @@ the model was still thinking.
   and Prometheus `/metrics` (stage timers, time per output token, prefix-cache and speculative-decoding counters).
 - Refused with HTTP 400: `logprobs: true` / `top_logprobs` (no token probabilities) and `n` other than 1.
 - `"draft": false` serves the request without drafts, the serial reference.
+- **Streaming keepalive:** patch `0016` sends `--sse-keepalive` (15 s) whenever nothing has reached the client for the period,
+  a call the one-call policy holds back included. A proxy that parses SSE and writes its own frames drops comment lines, so
+  LiteLLM in front of this server still sends its own client nothing while such a call is held.
 - Tool calls work, including `tool_choice: "required"`, a named function and Anthropic's `{"type": "any"}`: the reply then always opens a tool call.
 - A conversation's next turn resumes from the kept state of its earlier turns, with images too (built into TensorFold since v1.1.4: a changed
   image resumes only up to its first row).
@@ -629,6 +651,7 @@ scripts/      prepare.sh, config.sh, harden.sh, publish-image.sh, banner.sh, abl
 patches/      this recipe's changes, applied onto TensorFold v1.3.8 at TF_REF
 tools/        checks
 .github/      issue and pull request templates, GitHub Sponsors
+README.zh-CN.md  this README in Chinese
 CREDITS.md    who and what this builds on
 CHANGELOG.md  upgrade notes
 NOTICE        third-party notices
