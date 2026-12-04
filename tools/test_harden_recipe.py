@@ -24,7 +24,8 @@ if not (ROOT / "scripts" / "harden.sh").exists():
 HARDEN = (ROOT / "scripts" / "harden.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+README = (ROOT / "README.en.md").read_text(encoding="utf-8")
+README_ZH = (ROOT / "README.md").read_text(encoding="utf-8")
 
 failures: list[str] = []
 
@@ -117,6 +118,15 @@ check(
     + ([] if re.search(r"[Nn]o scanner|no scanner", README) else ["the README should say no scanner was run here"])
     + ([] if "does not get smaller" in README else ["the README does not say the image does not shrink"])
     + ([] if re.search(r"-hardened-", README) else ["the README does not say the result is a separate tag"]),
+)
+
+check(
+    "the Chinese README says the same about hardening",
+    ([] if "scripts/harden.sh" in README_ZH else ["it never mentions scripts/harden.sh"])
+    + ([] if "APT_UPGRADE" in README_ZH and "PIP_UPGRADE" in README_ZH else ["it does not document the two opt-in knobs"])
+    + ([] if re.search(r"不承诺[^\n]*CVE|没有[^\n]*扫描器|不调用[^\n]*扫描器", README_ZH) else ["it should say no scanner was run here"])
+    + ([] if "镜像不会变小" in README_ZH else ["it does not say the image does not shrink"])
+    + ([] if re.search(r"-hardened-", README_ZH) else ["it does not say the result is a separate tag"]),
 )
 
 if failures:

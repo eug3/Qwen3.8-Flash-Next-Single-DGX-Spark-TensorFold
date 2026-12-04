@@ -5,14 +5,14 @@ Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:
 
 ## Unreleased
 
-**2026-12-04: a Chinese README, and the English one brought up to the deployed build.**
-[`README.zh-CN.md`](README.zh-CN.md) is the full Chinese version, linked from both sides. It also records this fork's two-Spark
-deployment (138 and 139, `PARALLEL=4`), the measured speed against the v1.2.7 build, patches `0016`/`0017`, the
-`TENSORFOLD_GRAMMAR_COMPILE_MS` setting, and the rollback. `README.md` links to it, gains the paragraph with both Sparks'
-checks and bench, a row for `TENSORFOLD_GRAMMAR_COMPILE_MS` in the configuration table, a note that a proxy drops SSE
-comment lines (so patch `0016` does not reach a client behind LiteLLM) and `README.zh-CN.md` in the layout.
-`tools/test_readme_claims.py` now also checks that the two files link to each other and that neither advertises a window
-past 262,144 or a YaRN extension.
+**2026-12-04: the README is Chinese by default, and `README.en.md` is the English one.**
+`README.md` is now the Chinese document (571 lines) and the default one to read: it records this fork's two-Spark deployment
+(138 and 139, `PARALLEL=4`), the measured speed against the v1.2.7 build, patches `0016`/`0017`, the
+`TENSORFOLD_GRAMMAR_COMPILE_MS` setting, the LiteLLM limitation of patch `0016`, and the rollback. The English document moved
+to [`README.en.md`](README.en.md) unchanged in substance, and gained the paragraph with both Sparks' checks and bench and the
+`TENSORFOLD_GRAMMAR_COMPILE_MS` row first. Each links to the other. `tools/test_readme_claims.py`, `tools/test_video_input.py`
+and `tools/test_harden_recipe.py` now read both files and check the same facts in each language, including that neither
+advertises a window past 262,144 or a YaRN extension.
 
 **2026-12-03: both Sparks now serve v1.3.8.** The second Spark (139) runs the same image
 (`tensorfold-qwen38:v1.3.8-fb00ac3`, patches `0002`–`0017`, fingerprint `1595032ce28f`), built from source there

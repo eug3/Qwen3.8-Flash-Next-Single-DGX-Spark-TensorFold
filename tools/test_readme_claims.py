@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The README and start.sh's own usage say what this build actually serves.
 
-Offline: reads README.md, start.sh and scripts/prepare.sh from the repository.
+Offline: reads README.md (Chinese, the default), README.en.md (English), start.sh and scripts/prepare.sh
+from the repository.
 
 Two claims drift and have been reported:
   * #89: the docs offered a 1,048,576-token window with YaRN factor 4 while `start.sh` refuses any
@@ -16,7 +17,9 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+README_ZH = (ROOT / "README.md").read_text(encoding="utf-8")          # Chinese, the default document
+README_EN = (ROOT / "README.en.md").read_text(encoding="utf-8")       # the English one
+README = README_EN
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 
@@ -50,7 +53,9 @@ guard = re.search(r"\(\(\s*CONTEXT\s*<=\s*(\d+)\s*\)\)", START)
 check("start.sh caps CONTEXT", [] if guard else ["no '(( CONTEXT <= N ))' guard found"])
 cap = int(guard.group(1)) if guard else 0
 check("the cap is the engine's native 262,144", [] if cap == 262144 else [f"the guard says {cap}"])
-check(f"README.md keeps the window at {cap}", window_problems("README.md", README, cap))
+check(f"README.en.md keeps the window at {cap}", window_problems("README.en.md", README_EN, cap))
+ZH_NONE = r"no YaRN|refus|not supported|没有 YaRN|无 YaRN|不支持|拒绝"
+check(f"README.md (Chinese) keeps the window at {cap}", window_problems("README.md", README_ZH, cap, ZH_NONE))
 check(f"start.sh keeps the window at {cap}", window_problems("start.sh", START, cap))
 
 # ---- images and video ---------------------------------------------------------------------
@@ -84,17 +89,15 @@ else:
         [l.strip() for l in body.splitlines() if "Pillow" in l or "PyAV" in l],
     )
 
-# ---- the Chinese README -------------------------------------------------------------------
+# ---- the two languages ----------------------------------------------------------------------
 
-ZH = ROOT / "README.zh-CN.md"
-if not ZH.exists():
-    check("README.zh-CN.md exists", ["missing: the English README links to it"])
-else:
-    zh = ZH.read_text(encoding="utf-8")
-    check("README.md links to the Chinese version", [] if "(README.zh-CN.md)" in README else ["no link to README.zh-CN.md"])
-    check("the Chinese README links to the English one", [] if "(README.md)" in zh else ["no link back to README.md"])
-    check(f"README.zh-CN.md keeps the window at {cap}",
-          window_problems("README.zh-CN.md", zh, cap, none_phrase=r"no YaRN|refus|not supported|没有 YaRN|无 YaRN|不支持|拒绝"))
+check("README.md links to the English one", [] if "(README.en.md)" in README_ZH else ["no link to README.en.md"])
+check("README.en.md links to the default Chinese one", [] if "(README.md)" in README_EN else ["no link to README.md"])
+check(
+    "both documents name the same patch set",
+    [] if "`0002`" in README_ZH and "`0002`" in README_EN and "`0017`" in README_ZH and "`0017`" in README_EN
+    else ["one document does not name patches 0002 to 0017"],
+)
 
 if failures:
     print(f"\n{len(failures)} claim(s) in the docs do not match this build")

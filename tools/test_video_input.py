@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = (ROOT / "scripts" / "config.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+README = (ROOT / "README.en.md").read_text(encoding="utf-8")
+README_ZH = (ROOT / "README.md").read_text(encoding="utf-8")
 
 failures: list[str] = []
 
@@ -150,6 +151,16 @@ check(
     + ([] if "/opt/tensorfold/libexec/tfvideo" in README else ["the README does not say the library sits off the probed paths"])
     + ([] if re.search(r"^\| `VIDEO` \| `0` \|", README, re.M) else ["the Configuration table has no VIDEO row"])
     + ([] if "compiles" in README and "Not measured on a Spark yet" in README else ["the README does not say the video path is unmeasured on a Spark"]),
+)
+
+check(
+    "the Chinese README documents the same video opt-in",
+    ([] if "VIDEO=1 ./start.sh restart" in README_ZH else ["no `VIDEO=1 ./start.sh restart` instruction"])
+    + ([] if "--vision-video-tokens" in README_ZH else ["it never names --vision-video-tokens"])
+    + ([] if "libtfvideo" in README_ZH else ["it never names libtfvideo"])
+    + ([] if "/opt/tensorfold/libexec/tfvideo" in README_ZH else ["it does not say the library sits off the probed paths"])
+    + ([] if re.search(r"^\| `VIDEO` \| `0` \|", README_ZH, re.M) else ["its Configuration table has no VIDEO row"])
+    + ([] if "尚未在 Spark 上实测" in README_ZH else ["it does not say the video path is unmeasured on a Spark"]),
 )
 
 if failures:
