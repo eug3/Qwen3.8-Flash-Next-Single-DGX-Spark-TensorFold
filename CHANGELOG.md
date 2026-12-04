@@ -5,6 +5,15 @@ Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:
 
 ## Unreleased
 
+**2026-12-04: the README is cut to what a reader needs, and the benchmark history moves to `docs/`.**
+`README.md` went from 593 lines to 239 and `README.en.md` from 748 to 260: the same sections in the same order, with the prose
+compressed to the decisions and the numbers, the configuration table reduced to the keys people change (the rest is
+`scripts/config.sh`), the per-patch table to one line a patch, and the v1.1.4 sparkDash tables moved to
+[`docs/performance-baseline.md`](docs/performance-baseline.md) — kept as the record the version-by-version comparisons refer to, and
+still marked not comparable with the `bench_streams.py` figures. Nothing in the tests' contract changed: the pair links to each
+other, both name patches `0002` to `0017`, neither offers a window past 262,144 or a YaRN, and both keep the video opt-in and
+hardening sections the offline checks read.
+
 **2026-12-04: both READMEs now lead with the current build's measurements, and the Chinese one carries the version history.**
 `README.en.md` keeps its v1.1.4 sparkDash tables but under a "Historical baseline" heading, with a new "The current build" section
 above them: the same-host v1.2.7-against-v1.3.8 `bench_streams.py` table (prefill +8% / +13% / +17%, 31.5k-token first token 12.94 s to
